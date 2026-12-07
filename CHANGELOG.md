@@ -24,7 +24,8 @@ The first release. Everything below is new.
 - Elevation ("sudo" mode) for password change, account deletion and other
   credential changes.
 - Password reset; email verification; email change; passwordless login by
-  mailed code or link.
+  mailed code or link (it requires email verification, so the first email
+  login can secure an account someone else signed up with the address).
 - OAuth2 / OpenID Connect with PKCE, ID-token verification, discovery and
   provider presets (Google, Microsoft, GitHub); linking and unlinking
   providers.

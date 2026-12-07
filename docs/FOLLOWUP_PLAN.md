@@ -565,7 +565,10 @@ Should-have:
   `RedisTwoFaCodeStore::with_namespace`), so they are not redeemable at
   `/verify-2fa` and cannot overwrite a pending 2FA challenge; a 2FA
   account may log in by email only with an authenticator app as its
-  second factor (else 403).
+  second factor (else 403). Later (2026-12-07): email login requires
+  email verification (`supports_email_login` exists only on a scheme
+  with it), and the first email login to an unverified account secures
+  it, as a first provider login does (account pre-hijacking).
 - **8.9 Email change** ✅ DONE 2026-11-25 (verify the new address,
   notify the old one, elevated). Built without 9.5: every port keyed by
   the address gained a move (`UserStore::change_email`, atomic with the

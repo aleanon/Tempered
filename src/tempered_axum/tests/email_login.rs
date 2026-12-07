@@ -16,9 +16,11 @@ use tempered_adapters::auth_validation::local_jwt_validator::JwtAuthConfig;
 use tempered_adapters::authentication::credential_scheme::EmailLogin;
 use tempered_adapters::authentication::jwt_scheme::JwtScheme;
 use tempered_adapters::persistence::{
-    HashMapTokenEpochStore, HashMapTwoFaCodeStore, HashMapUserStore, HashSetBannedTokenStore,
+    HashMapEmailVerificationTokenStore, HashMapTokenEpochStore, HashMapTwoFaCodeStore,
+    HashMapUserStore, HashSetBannedTokenStore,
 };
 use tempered_axum::auth_service::auth_service;
+use tempered_core::EmailVerificationTokenStore;
 use tempered_core::{Email, EmailClient};
 use tower::ServiceExt; // for `oneshot`
 
@@ -50,12 +52,15 @@ impl EmailClient for Outbox {
     }
 }
 
-fn app(outbox: &Outbox, link: Option<&str>) -> Router {
+/// The app, and the record of verified addresses (email login needs email
+/// verification).
+fn app(outbox: &Outbox, link: Option<&str>) -> (Router, HashMapEmailVerificationTokenStore) {
     // Email-login codes in a store of their own, apart from 2FA codes.
     let login = match link {
         None => EmailLogin::code(HashMapTwoFaCodeStore::new()),
         Some(page) => EmailLogin::link(HashMapTwoFaCodeStore::new(), page),
     };
+    let verified = HashMapEmailVerificationTokenStore::new();
     let scheme = JwtScheme::new(
         HashMapUserStore::new(),
         JwtAuthConfig {
@@ -71,8 +76,10 @@ fn app(outbox: &Outbox, link: Option<&str>) -> Router {
     .supports_registration()
     .supports_password_change()
     .supports_2fa(HashMapTwoFaCodeStore::new(), outbox.clone())
+    // Verification links go elsewhere, so the outbox holds only codes.
+    .supports_email_verification(verified.clone(), Outbox::default())
     .supports_email_login(login);
-    auth_service(scheme, String::new()).into()
+    (auth_service(scheme, String::new()).into(), verified)
 }
 
 async fn post(app: &Router, path: &str, body: Value) -> (StatusCode, Option<String>, Value) {
@@ -99,11 +106,25 @@ async fn sign_up(app: &Router, email: &str, two_fa: bool) {
     assert!(post(app, "/signup", body).await.0.is_success());
 }
 
+/// Sign up, and confirm the address as its owner would.
+async fn sign_up_verified(
+    app: &Router,
+    verified: &HashMapEmailVerificationTokenStore,
+    email: &str,
+    two_fa: bool,
+) {
+    sign_up(app, email, two_fa).await;
+    verified
+        .mark_verified(&Email::try_from(Secret::new(email.to_string())).unwrap())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_mailed_code_logs_in_once() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
-    sign_up(&app, "user@example.com", false).await;
+    let (app, verified) = app(&outbox, None);
+    sign_up_verified(&app, &verified, "user@example.com", false).await;
 
     let (status, _, body) = post(
         &app,
@@ -129,7 +150,7 @@ async fn a_mailed_code_logs_in_once() {
 #[tokio::test]
 async fn an_unknown_address_gets_the_same_answer_and_no_mail() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
+    let (app, _) = app(&outbox, None);
     let (status, _, body) = post(
         &app,
         "/email-login/start",
@@ -144,8 +165,8 @@ async fn an_unknown_address_gets_the_same_answer_and_no_mail() {
 #[tokio::test]
 async fn a_link_carries_the_code_to_the_apps_page() {
     let outbox = Outbox::default();
-    let app = app(&outbox, Some("https://app.example.com/login/email"));
-    sign_up(&app, "user@example.com", false).await;
+    let (app, verified) = app(&outbox, Some("https://app.example.com/login/email"));
+    sign_up_verified(&app, &verified, "user@example.com", false).await;
     post(
         &app,
         "/email-login/start",
@@ -176,8 +197,8 @@ async fn a_link_carries_the_code_to_the_apps_page() {
 #[tokio::test]
 async fn a_two_factor_account_without_an_app_cannot_log_in_by_email() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
-    sign_up(&app, "user@example.com", true).await;
+    let (app, verified) = app(&outbox, None);
+    sign_up_verified(&app, &verified, "user@example.com", true).await;
     let (_, _, body) = post(
         &app,
         "/email-login/start",
@@ -196,8 +217,8 @@ async fn a_two_factor_account_without_an_app_cannot_log_in_by_email() {
 #[tokio::test]
 async fn an_email_login_code_is_not_accepted_as_a_second_factor() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
-    sign_up(&app, "user@example.com", true).await;
+    let (app, verified) = app(&outbox, None);
+    sign_up_verified(&app, &verified, "user@example.com", true).await;
     let (_, _, body) = post(
         &app,
         "/email-login/start",
@@ -216,8 +237,8 @@ async fn an_email_login_code_is_not_accepted_as_a_second_factor() {
 #[tokio::test]
 async fn an_email_login_does_not_disturb_a_pending_two_factor_login() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
-    sign_up(&app, "user@example.com", true).await;
+    let (app, verified) = app(&outbox, None);
+    sign_up_verified(&app, &verified, "user@example.com", true).await;
     let credentials = json!({ "email": "user@example.com", "password": "correct-horse" });
     let (status, _, body) = post(&app, "/login", credentials).await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
@@ -241,8 +262,8 @@ async fn an_email_login_does_not_disturb_a_pending_two_factor_login() {
 #[tokio::test]
 async fn a_password_change_ends_a_pending_email_login() {
     let outbox = Outbox::default();
-    let app = app(&outbox, None);
-    sign_up(&app, "user@example.com", false).await;
+    let (app, verified) = app(&outbox, None);
+    sign_up_verified(&app, &verified, "user@example.com", false).await;
     let (_, _, body) = post(
         &app,
         "/email-login/start",
@@ -299,6 +320,7 @@ fn sharing_the_two_factor_store_is_refused_at_startup() {
         HashMapTokenEpochStore::new(),
     )
     .supports_2fa(shared.clone(), Outbox::default())
+    .supports_email_verification(HashMapEmailVerificationTokenStore::new(), Outbox::default())
     .supports_email_login(EmailLogin::code(shared));
 }
 
@@ -307,7 +329,6 @@ fn sharing_the_two_factor_store_is_refused_at_startup() {
 /// squatter's password stops working, and the address counts as proven.
 #[tokio::test]
 async fn an_email_login_secures_an_account_someone_else_signed_up() {
-    use tempered_adapters::persistence::HashMapEmailVerificationTokenStore;
     let outbox = Outbox::default();
     let scheme = JwtScheme::new(
         HashMapUserStore::new(),
@@ -323,9 +344,9 @@ async fn an_email_login_secures_an_account_someone_else_signed_up() {
     )
     .supports_registration()
     .supports_2fa(HashMapTwoFaCodeStore::new(), outbox.clone())
-    .supports_email_login(EmailLogin::code(HashMapTwoFaCodeStore::new()))
     // Verification links go elsewhere, so the outbox holds only codes.
-    .supports_email_verification(HashMapEmailVerificationTokenStore::new(), Outbox::default());
+    .supports_email_verification(HashMapEmailVerificationTokenStore::new(), Outbox::default())
+    .supports_email_login(EmailLogin::code(HashMapTwoFaCodeStore::new()));
     let app: Router = auth_service(scheme, String::new()).into();
 
     // The squatter signs up and can log in with their password.

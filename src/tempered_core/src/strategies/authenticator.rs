@@ -174,7 +174,7 @@ pub trait SupportsEmailChange: AuthenticationScheme {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no passwordless email login",
     label = "this scheme is missing the capability",
-    note = "call `.supports_email_login(EmailLogin::code(store))` on a scheme with 2FA"
+    note = "call `.supports_email_login(EmailLogin::code(store))` on a scheme with 2FA and email verification"
 )]
 #[async_trait]
 pub trait SupportsEmailLogin: AuthenticationScheme {

@@ -211,7 +211,8 @@ change it with `.max_lifetime(seconds)`. A JWT has no sliding expiry: its
 
 ### Passwordless login by email
 
-`.supports_email_login(EmailLogin::code(store))`, on a scheme with 2FA,
+`.supports_email_login(EmailLogin::code(store))`, on a scheme with 2FA and
+email verification,
 lets a user log in with a mailed six-digit code. `store` is a code store of
 its own (with Redis: `RedisTwoFaCodeStore::new(conn).with_namespace(
 "email_login")`), so a sign-in code is never a second factor and never
@@ -226,13 +227,15 @@ posts them (a link that logged in on `GET` would be used up by mail
 scanners that open links). The code is single-use with an attempt
 budget. An account that requires 2FA needs a second factor other than the
 inbox: with an authenticator app it is asked for the app's code (`206`);
-without one it is refused (`403`) and signs in with its password. With email verification on, the first email login to an account
-whose address was never verified secures it first, as a first provider
+without one it is refused (`403`) and signs in with its password.
+
+Email login needs email verification: call `.supports_email_verification(..)`
+before `.supports_email_login(..)`, or the scheme does not compile. The
+verification record is how the first email login to an account whose
+address was never verified knows to secure it first, as a first provider
 login does: whoever signed up with that address loses the password,
 passkeys, authenticator app, API keys and sessions they set up, and the
-address counts as proven. Without email verification the scheme cannot
-tell such an account apart, so turn verification on alongside email
-login.
+address counts as proven.
 
 ### Changing the email address
 

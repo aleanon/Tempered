@@ -197,13 +197,48 @@ impl<T, E, P> TwoFa<T, E, P> {
     }
 }
 
-impl<U, T, S, E, P, L, R, M, O, K> CredentialScheme<U, T, TwoFa<S, E, P>, L, R, M, O, K> {
+impl<U, T, S, E, P, L, R, V, EV, O, K>
+    CredentialScheme<U, T, TwoFa<S, E, P>, L, R, EmailVerify<V, EV>, O, K>
+{
     /// Let users log in without a password: `/email-login/start` mails a
     /// six-digit code (and with [`EmailLogin::link`] a link carrying it),
     /// `/email-login/verify` logs in with it. The code has the 2FA code's
     /// single use, expiry and attempt budget; an account that requires 2FA
     /// is still asked for its second factor. Lights up
     /// [`SupportsEmailLogin`](tempered_core::SupportsEmailLogin).
+    ///
+    /// Needs email verification
+    /// ([`supports_email_verification`](CredentialScheme::supports_email_verification))
+    /// first. Its record of which addresses were proven is how the first
+    /// email login tells an account someone else signed up with the
+    /// address (and kept the password of) from a genuine one, and secures
+    /// it: without that record, email login would let the squatter and the
+    /// inbox's owner share the account.
+    ///
+    /// ```compile_fail
+    /// # use secrecy::Secret;
+    /// # use tempered_adapters::auth_validation::local_jwt_validator::JwtAuthConfig;
+    /// # use tempered_adapters::authentication::credential_scheme::EmailLogin;
+    /// # use tempered_adapters::authentication::jwt_scheme::JwtScheme;
+    /// # use tempered_adapters::email::MockEmailClient;
+    /// # use tempered_adapters::persistence::*;
+    /// # let config = JwtAuthConfig {
+    /// #     jwt_cookie_name: "jwt".into(),
+    /// #     jwt_secret: Secret::new("a secret that is at least 32 bytes long".into()),
+    /// #     token_ttl_in_seconds: 300,
+    /// #     audience: None,
+    /// #     issuer: None,
+    /// # };
+    /// let scheme = JwtScheme::new(
+    ///     HashMapUserStore::new(),
+    ///     config,
+    ///     HashSetBannedTokenStore::new(),
+    ///     HashMapTokenEpochStore::new(),
+    /// )
+    /// .supports_2fa(HashMapTwoFaCodeStore::new(), MockEmailClient)
+    /// // No `.supports_email_verification(..)`: does not compile.
+    /// .supports_email_login(EmailLogin::code(HashMapTwoFaCodeStore::new()));
+    /// ```
     ///
     /// # Panics
     ///
